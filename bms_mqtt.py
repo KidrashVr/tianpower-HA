@@ -70,7 +70,8 @@ def discovery(client):
     if PAD:
         sensors.append(("t_pad", "Temp pad (T%d)" % PAD, "°C", "temperature"))
     for key, label, icon in (("prot", "Protezioni attive", "mdi:shield-alert"),
-                             ("alarm", "Allarmi attivi", "mdi:alarm-light")):
+                             ("alarm", "Allarmi attivi", "mdi:alarm-light"),
+                             ("id06", "Byte stato 66-75 (grezzo)", "mdi:hexadecimal")):
         s = dict(common, name=label, unique_id="tianpower_%s_%s" % (SLUG, key),
                  state_topic=STATE, value_template="{{ value_json.%s }}" % key, icon=icon)
         client.publish("homeassistant/sensor/tianpower_%s/%s/config" % (SLUG, key),
@@ -170,6 +171,8 @@ def publish_state(client, s):
     payload["alarm"] = ", ".join(n for n, t in s["active"] if t == "allarme")[:250] or "Nessuno"
     payload["chg_ut_prot"] = "ON" if "CHG_UN_TEMP_Protection" in names else "OFF"
     payload["chg_open_low"] = "ON" if "CHG_Open_TEMP_Too_Low" in names else "OFF"
+    # byte di stato grezzi 66-75 (flogbuff 0-9) per mappare i bit ancora sconosciuti (es. stato MOS)
+    payload["id06"] = ":".join(s["id06"][i:i + 2] for i in range(0, len(s["id06"]), 2))
     if pad is not None:
         payload["t_pad"] = pad
     client.publish(STATE, json.dumps(payload), retain=True)
