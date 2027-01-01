@@ -45,3 +45,8 @@ alarm_ov_max = 57.0
 # L'avvio resta comunque <= CHG_OC1_Start / DISC_OC1_Start della protezione e >= lo stop.
 alarm_oc_max = 150
 alarm_delay_max = 10000
+
+# Protezioni di sovracorrente OC1/OC2 (tabella protezioni, ID 0x0E-0x15): massimo avvio in A e ritardo in ms.
+# L'avvio OC1 non puo' scendere sotto l'avvio dell'allarme di corrente corrispondente.
+prot_oc_max = 250
+prot_delay_max = 30000

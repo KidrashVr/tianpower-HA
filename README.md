@@ -64,3 +64,7 @@ allarmi (43 voci `[indice][02][hi][lo]`). Limiti nel `.ini` (`alarm_ov_min/max`)
 Gli allarmi di corrente (tabella allarmi, indici 12-17: CHG_OC e DISC_OC avvio/ritardo/stop) sono gestiti
 come sei entita' `number` per batteria. Avvio e stop in A (x 100), ritardo in ms. Controlli: avvio <= soglia di
 protezione OC1 e >= stop; stop <= avvio. Per cambiare avvio e stop insieme scrivere avvio, stop, avvio.
+
+Le protezioni di sovracorrente (CHG/DISC OC1 e OC2, avvio e ritardo, ID 0x0E-0x15 in lettura, 0x6D-0x74 in
+scrittura) sono otto entita' `number` per batteria. Sono l'ultima difesa del BMS: i limiti di default sono
+5-250 A e 50-30000 ms (modificabili nel .ini); ogni scrittura viene riletta e registrata nel log.

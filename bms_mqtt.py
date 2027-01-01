@@ -30,6 +30,17 @@ for _k, _i, _n, _t in (("chg", 12, "carica", "PROT_CHG"), ("disc", 15, "scarica"
     ALARMS["alarm_%s_oc_stop" % _k] = (_i + 2, 100, "Allarme corrente %s stop" % _n, "A", "current", 1, "mdi:current-ac", (1, OC_MAX))
 for _k, _v in ALARMS.items():
     LIM[_k] = _v[7]
+# protezioni di sovracorrente OC1/OC2 (tabella protezioni): chiave -> (RD, rate, etichetta, unita', device_class, step, icona, limiti, WR)
+PROT_OC_MAX = float(B.get("prot_oc_max", "250"))         # A
+PROT_DELAY_MAX = int(B.get("prot_delay_max", "30000"))   # ms
+PROTS = {}
+for _k, _n, _b in (("chg", "carica", 0x0E), ("disc", "scarica", 0x12)):
+    for _o, _d in ((1, 0), (2, 2)):
+        _r = _b + _d
+        PROTS["prot_%s_oc%d_start" % (_k, _o)] = (_r, 100, "Protezione corrente %s OC%d avvio" % (_n, _o), "A", "current", 1, "mdi:shield-alert", (5, PROT_OC_MAX), _r + 0x5F)
+        PROTS["prot_%s_oc%d_delay" % (_k, _o)] = (_r + 1, 1, "Protezione corrente %s OC%d ritardo" % (_n, _o), "ms", "duration", 50, "mdi:timer-outline", (50, PROT_DELAY_MAX), _r + 0x60)
+for _k, _v in PROTS.items():
+    LIM[_k] = _v[7]
 OC_PROT = {"chg": 0x0E, "disc": 0x12}   # ID lettura CHG_OC1_Start / DISC_OC1_Start della protezione (A x 100)
 # l'allarme PACK_OV_Start (base del CVL) e' esposto su tutte le batterie per tenere i valori uguali;
 # con cvl_master = 0 nel .ini si puo' nascondere
@@ -43,7 +54,7 @@ POLLCMD, POLLSTATE = BASE + "/polling/set", BASE + "/polling"
 UPDCMD, UPDSTATE = BASE + "/update/set", BASE + "/update"
 IPSTATE = BASE + "/ip"
 PARSTATE = BASE + "/params"
-PARCMD = {k: BASE + "/%s/set" % k for k in list(bms.PARAMS) + list(ALARMS)}
+PARCMD = {k: BASE + "/%s/set" % k for k in list(bms.PARAMS) + list(ALARMS) + list(PROTS)}
 REPO = os.path.dirname(os.path.abspath(__file__))
 FR = bms.FRAMES[ADR]
 POLL = bytes.fromhex(FR["poll"])
@@ -97,7 +108,7 @@ def discovery(client):
     for key, label, unit, dclass, step, icon in (
             ("const_v", "Tensione costante (100%)", "V", "voltage", 0.1, "mdi:battery-charging-100"),
             ("const_i", "Corrente costante (100%)", "mA", "current", 50, "mdi:current-dc")) + tuple(
-            (k, v[2], v[3], v[4], v[5], v[6]) for k, v in ALARMS.items()):
+            (k, v[2], v[3], v[4], v[5], v[6]) for k, v in list(ALARMS.items()) + list(PROTS.items())):
         if key == "alarm_ov" and not MASTER:
             client.publish("homeassistant/number/tianpower_%s/%s/config" % (SLUG, key), "", retain=True)
             continue
@@ -281,6 +292,11 @@ def read_params(fd, client):
         return False
     for key, (idx, rate, *_r) in ALARMS.items():
         out[key] = round(al[idx] / rate, 2) if rate > 1 else al[idx]
+    for key, (rid, rate, *_r) in PROTS.items():
+        raw = bms.read_param(fd, ADR, rid)
+        if raw is None:
+            return False
+        out[key] = round(raw / rate, 2) if rate > 1 else raw
     st["params"] = out
     client.publish(PARSTATE, json.dumps(out), retain=True)
     return True
@@ -323,6 +339,27 @@ def write_param(fd, client, key, value):
         ack = bms.write_alarm(fd, ADR, idx, raw)
         time.sleep(0.3)
         back = (bms.read_alarms(fd, ADR) or {}).get(idx)
+        print("scrittura %s=%s (raw %d) ack=%s rilettura=%s"
+              % (key, value, raw, ack.hex() if ack else None, back), flush=True)
+        read_params(fd, client)
+        return
+    if key in PROTS:
+        rid, rate, wid = PROTS[key][0], PROTS[key][1], PROTS[key][8]
+        raw = int(round(value * rate))
+        why = None
+        if key.endswith("_oc1_start"):      # la protezione non scende sotto l'allarme di corrente
+            al = bms.read_alarms(fd, ADR)
+            if al is None:
+                why = "tabella allarmi non leggibile"
+            elif raw < al[12 if "_chg_" in key else 15]:
+                why = "sotto l'allarme avvio (%s)" % al[12 if "_chg_" in key else 15]
+        if why:
+            print("%s rifiutato: %s" % (key, why), flush=True)
+            read_params(fd, client)
+            return
+        ack = bms.write_param(fd, ADR, wid, raw)
+        time.sleep(0.3)
+        back = bms.read_param(fd, ADR, rid)
         print("scrittura %s=%s (raw %d) ack=%s rilettura=%s"
               % (key, value, raw, ack.hex() if ack else None, back), flush=True)
         read_params(fd, client)
