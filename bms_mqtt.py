@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tianpower BMS -> MQTT con discovery Home Assistant.
 Uso: bms_mqtt.py <config.ini>   (richiede bms.py nella stessa cartella e paho-mqtt)"""
-import configparser, json, os, queue, re, signal, subprocess, sys, time
+import configparser, json, os, queue, re, signal, socket, subprocess, sys, time
 import paho.mqtt.client as mqtt
 import bms
 
@@ -26,6 +26,7 @@ AVAIL, SVC, STATE = BASE + "/availability", BASE + "/service", BASE + "/state"
 CMD = BASE + "/heater/set"
 POLLCMD, POLLSTATE = BASE + "/polling/set", BASE + "/polling"
 UPDCMD, UPDSTATE = BASE + "/update/set", BASE + "/update"
+IPSTATE = BASE + "/ip"
 PARSTATE = BASE + "/params"
 PARCMD = {k: BASE + "/%s/set" % k for k in bms.PARAMS}
 REPO = os.path.dirname(os.path.abspath(__file__))
@@ -88,6 +89,10 @@ def discovery(client):
                  entity_category="config")
         client.publish("homeassistant/number/tianpower_%s/%s/config" % (SLUG, key),
                        json.dumps(n), retain=True)
+    ip = {"availability_topic": SVC, "device": DEVICE, "name": "Indirizzo IP",
+          "unique_id": "tianpower_%s_ip" % SLUG, "state_topic": IPSTATE,
+          "icon": "mdi:ip-network", "entity_category": "diagnostic"}
+    client.publish("homeassistant/sensor/tianpower_%s/ip/config" % SLUG, json.dumps(ip), retain=True)
     sensors = [("pack_v", "Tensione pack", "V", "voltage"),
                ("cell_min_mv", "Cella min", "mV", "voltage"),
                ("cell_max_mv", "Cella max", "mV", "voltage"),
@@ -133,7 +138,20 @@ def on_connect(client, userdata, flags, rc, properties=None):
     client.publish(POLLSTATE, "OFF" if st["paused"] else "ON", retain=True)
     if not upd["msg"]:
         client.publish(UPDSTATE, "versione " + git("rev-parse", "--short", "HEAD")[1], retain=True)
+    client.publish(IPSTATE, local_ip(), retain=True)
     avail["v"] = None
+
+
+def local_ip():
+    """Indirizzo IP locale usato per raggiungere il broker MQTT."""
+    try:
+        so = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        so.connect((M["host"], int(M.get("port", "1883"))))
+        ip = so.getsockname()[0]
+        so.close()
+        return ip
+    except OSError:
+        return "sconosciuto"
 
 
 def on_message(client, userdata, msg):
