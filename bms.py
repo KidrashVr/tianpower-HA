@@ -89,6 +89,24 @@ def write_param(fd, adr, wid, raw):
     return txrx(fd, bytes.fromhex(build(adr, wid, raw.to_bytes(2, "big"))), 1.0)
 
 
+# Tabella allarmi (CMD 0x43): 43 voci [indice][02][hi][lo]. Scrittura: 7E ADR 9B 04 indice 02 hi lo CHK 0D.
+ALARM_PACK_OV_START = 6      # allarme PACK_OV_Start, V*100 (base del CVL verso l'inverter)
+
+
+def read_alarms(fd, adr):
+    """Legge la tabella allarmi. Ritorna {indice: valore grezzo} o None."""
+    for _ in range(2):
+        f = txrx(fd, bytes.fromhex(build(adr, 0x43)), 1.5)
+        if f and f[2] == 0x43 and f[3] == 172 and len(f) == 178:
+            if all(f[5 + 4 * i] == 2 for i in range(43)):
+                return {f[4 + 4 * i]: int.from_bytes(f[6 + 4 * i:8 + 4 * i], "big") for i in range(43)}
+    return None
+
+
+def write_alarm(fd, adr, idx, raw):
+    return txrx(fd, bytes.fromhex(build(adr, 0x9B, bytes([idx, 2]) + raw.to_bytes(2, "big"))), 1.0)
+
+
 def status(fd, poll):
     for _ in range(2):
         f = txrx(fd, poll, 1.5)

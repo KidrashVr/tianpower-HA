@@ -18,7 +18,8 @@ PAD = int(B.get("pad_sensor", "0"))                # 1-4 = sensore cella vicino 
 PAD_MAX = int(B.get("pad_max_temp", "45"))         # spegni se il sensore vicino ai pad >= soglia
 # limiti di sicurezza per i parametri di carica completa (oltre ai limiti del BMS)
 LIM = {"const_v": (float(B.get("const_v_min", "52.0")), float(B.get("const_v_max", "57.0"))),
-       "const_i": (int(B.get("const_i_min", "200")), int(B.get("const_i_max", "8000")))}
+       "const_i": (int(B.get("const_i_min", "200")), int(B.get("const_i_max", "8000"))),
+       "alarm_ov": (float(B.get("alarm_ov_min", "54.0")), float(B.get("alarm_ov_max", "57.0")))}
 PARAM_EVERY = int(B.get("param_interval", "300"))   # secondi tra una lettura dei parametri e l'altra
 SLUG = re.sub(r"[^a-z0-9]+", "_", NAME.lower()).strip("_")
 BASE = "tianpower/" + SLUG
@@ -28,7 +29,7 @@ POLLCMD, POLLSTATE = BASE + "/polling/set", BASE + "/polling"
 UPDCMD, UPDSTATE = BASE + "/update/set", BASE + "/update"
 IPSTATE = BASE + "/ip"
 PARSTATE = BASE + "/params"
-PARCMD = {k: BASE + "/%s/set" % k for k in bms.PARAMS}
+PARCMD = {k: BASE + "/%s/set" % k for k in list(bms.PARAMS) + ["alarm_ov"]}
 REPO = os.path.dirname(os.path.abspath(__file__))
 FR = bms.FRAMES[ADR]
 POLL = bytes.fromhex(FR["poll"])
@@ -81,7 +82,8 @@ def discovery(client):
                    json.dumps(upd), retain=True)
     for key, label, unit, dclass, step, icon in (
             ("const_v", "Tensione costante (100%)", "V", "voltage", 0.1, "mdi:battery-charging-100"),
-            ("const_i", "Corrente costante (100%)", "mA", "current", 50, "mdi:current-dc")):
+            ("const_i", "Corrente costante (100%)", "mA", "current", 50, "mdi:current-dc"),
+            ("alarm_ov", "Allarme sovratensione pack (CVL)", "V", "voltage", 0.1, "mdi:battery-alert")):
         n = dict(common, name=label, unique_id="tianpower_%s_%s" % (SLUG, key),
                  command_topic=PARCMD[key], state_topic=PARSTATE,
                  value_template="{{ value_json.%s }}" % key, min=LIM[key][0], max=LIM[key][1],
@@ -257,6 +259,10 @@ def read_params(fd, client):
         if raw is None:
             return False
         out[key] = round(raw / rate, 2) if rate > 1 else raw
+    al = bms.read_alarms(fd, ADR)
+    if al is None:
+        return False
+    out["alarm_ov"] = round(al[bms.ALARM_PACK_OV_START] / 100, 2)
     st["params"] = out
     client.publish(PARSTATE, json.dumps(out), retain=True)
     return True
@@ -264,12 +270,26 @@ def read_params(fd, client):
 
 def write_param(fd, client, key, value):
     """Scrive un parametro con controlli di limite e rilettura di verifica."""
-    rid, wid, rate, _, _ = bms.PARAMS[key]
     lo, hi = LIM[key]
     if not lo <= value <= hi:
         print("%s=%s rifiutato: fuori dai limiti %s..%s" % (key, value, lo, hi), flush=True)
         read_params(fd, client)      # riporta HA al valore reale
         return
+    if key == "alarm_ov":
+        raw = int(round(value * 100))
+        ov = bms.read_param(fd, ADR, bms.PACK_OV_START)   # protezione (non l'allarme)
+        if ov is None or raw > ov - 50:
+            print("alarm_ov rifiutato: PACK_OV_Start protezione=%s" % ov, flush=True)
+            read_params(fd, client)
+            return
+        ack = bms.write_alarm(fd, ADR, bms.ALARM_PACK_OV_START, raw)
+        time.sleep(0.3)
+        back = (bms.read_alarms(fd, ADR) or {}).get(bms.ALARM_PACK_OV_START)
+        print("scrittura alarm_ov=%s (raw %d) ack=%s rilettura=%s"
+              % (value, raw, ack.hex() if ack else None, back), flush=True)
+        read_params(fd, client)
+        return
+    rid, wid, rate, _, _ = bms.PARAMS[key]
     raw = int(round(value * rate))
     if key == "const_v":             # deve restare sotto la protezione di sovratensione pack
         ov = bms.read_param(fd, ADR, bms.PACK_OV_START)

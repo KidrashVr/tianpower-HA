@@ -56,3 +56,7 @@ Il servizio espone due entita' `number` per batteria ("Tensione costante (100%)"
 scrittura `7E ADR WR 02 hi lo CHK 0D` (WR 0x91 e 0x8B, valore V x 100 / mA). Dopo ogni scrittura il valore
 viene riletto dal BMS. Gli ID arrivano dalla tabella dell'exe (non dal `protect.xml`, che per questo firmware
 ha ID diversi e non supportati). Limiti configurabili nel `.ini`.
+
+L'allarme PACK_OV_Start (tabella allarmi, CMD `43`, indice 6) e' gestito come terza entita' `number`
+("Allarme sovratensione pack (CVL)"). Scrittura: `7E ADR 9B 04 06 02 hi lo CHK 0D` (V x 100), lettura dalla tabella
+allarmi (43 voci `[indice][02][hi][lo]`). Limiti nel `.ini` (`alarm_ov_min/max`).
