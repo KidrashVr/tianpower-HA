@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tianpower BMS -> MQTT con discovery Home Assistant.
 Uso: bms_mqtt.py <config.ini>   (richiede bms.py nella stessa cartella e paho-mqtt)"""
-import configparser, json, os, queue, re, signal, sys, time
+import configparser, json, os, queue, re, signal, subprocess, sys, time
 import paho.mqtt.client as mqtt
 import bms
 
@@ -21,6 +21,8 @@ BASE = "tianpower/" + SLUG
 AVAIL, SVC, STATE = BASE + "/availability", BASE + "/service", BASE + "/state"
 CMD = BASE + "/heater/set"
 POLLCMD, POLLSTATE = BASE + "/polling/set", BASE + "/polling"
+UPDCMD, UPDSTATE = BASE + "/update/set", BASE + "/update"
+REPO = os.path.dirname(os.path.abspath(__file__))
 FR = bms.FRAMES[ADR]
 POLL = bytes.fromhex(FR["poll"])
 DEVICE = {"identifiers": ["tianpower_" + SLUG], "name": NAME,
@@ -29,6 +31,7 @@ DEVICE = {"identifiers": ["tianpower_" + SLUG], "name": NAME,
 cmds = queue.Queue()
 avail = {"v": None}      # ultimo stato BMS pubblicato (None = da ripubblicare)
 st = {"paused": False, "last": None}   # paused: seriale rilasciata; last: ultimo stato letto
+upd = {"msg": None}     # ultimo esito aggiornamento
 heat = {"t0": None}      # istante in cui i riscaldatori sono stati visti accesi
 stop = []
 
@@ -59,6 +62,16 @@ def discovery(client):
           "icon": "mdi:serial-port"}
     client.publish("homeassistant/switch/tianpower_%s/polling/config" % SLUG,
                    json.dumps(pl), retain=True)
+    btn = {"availability_topic": SVC, "device": DEVICE, "name": "Aggiorna software",
+           "unique_id": "tianpower_%s_update" % SLUG, "command_topic": UPDCMD,
+           "payload_press": "PRESS", "icon": "mdi:cloud-download", "entity_category": "config"}
+    client.publish("homeassistant/button/tianpower_%s/update/config" % SLUG,
+                   json.dumps(btn), retain=True)
+    upd = {"availability_topic": SVC, "device": DEVICE, "name": "Versione software",
+           "unique_id": "tianpower_%s_version" % SLUG, "state_topic": UPDSTATE,
+           "icon": "mdi:source-branch", "entity_category": "diagnostic"}
+    client.publish("homeassistant/sensor/tianpower_%s/version/config" % SLUG,
+                   json.dumps(upd), retain=True)
     sensors = [("pack_v", "Tensione pack", "V", "voltage"),
                ("cell_min_mv", "Cella min", "mV", "voltage"),
                ("cell_max_mv", "Cella max", "mV", "voltage"),
@@ -70,8 +83,7 @@ def discovery(client):
     if PAD:
         sensors.append(("t_pad", "Temp pad (T%d)" % PAD, "°C", "temperature"))
     for key, label, icon in (("prot", "Protezioni attive", "mdi:shield-alert"),
-                             ("alarm", "Allarmi attivi", "mdi:alarm-light"),
-                             ("id06", "Byte stato 66-75 (grezzo)", "mdi:hexadecimal")):
+                             ("alarm", "Allarmi attivi", "mdi:alarm-light")):
         s = dict(common, name=label, unique_id="tianpower_%s_%s" % (SLUG, key),
                  state_topic=STATE, value_template="{{ value_json.%s }}" % key, icon=icon)
         client.publish("homeassistant/sensor/tianpower_%s/%s/config" % (SLUG, key),
@@ -100,20 +112,64 @@ def on_connect(client, userdata, flags, rc, properties=None):
         print("connessione MQTT fallita:", rc, flush=True)
         return
     discovery(client)
-    client.subscribe([(CMD, 0), (POLLCMD, 0)])
+    client.subscribe([(CMD, 0), (POLLCMD, 0), (UPDCMD, 0)])
     client.publish(SVC, "online", retain=True)
     client.publish(POLLSTATE, "OFF" if st["paused"] else "ON", retain=True)
+    if not upd["msg"]:
+        client.publish(UPDSTATE, "versione " + git("rev-parse", "--short", "HEAD")[1], retain=True)
     avail["v"] = None
 
 
 def on_message(client, userdata, msg):
     p = msg.payload.decode(errors="ignore").strip().upper()
+    if msg.topic == UPDCMD:
+        if p == "PRESS":
+            cmds.put(("update", True))
+        return
     if p not in ("ON", "OFF"):
         return
     if msg.topic == CMD:
         cmds.put(("heater", p == "ON"))
     elif msg.topic == POLLCMD:
         cmds.put(("poll", p == "ON"))
+
+
+def git(*a):
+    try:
+        r = subprocess.run(["git", "-C", REPO] + list(a), capture_output=True,
+                           text=True, timeout=90)
+        return r.returncode, (r.stdout + r.stderr).strip()
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, str(e)
+
+
+def do_update(client):
+    """git pull; se il codice cambia e compila, esce e systemd riavvia il servizio."""
+    def say(t):
+        upd["msg"] = t
+        print(t, flush=True)
+        client.publish(UPDSTATE, t[:250], retain=True)
+    if heat["t0"] is not None:
+        say("aggiornamento rimandato: riscaldatori accesi")
+        return False
+    _, old = git("rev-parse", "--short", "HEAD")
+    rc, out = git("pull", "--ff-only")
+    if rc:
+        say("errore git: " + (out.splitlines() or ["?"])[-1])
+        return False
+    _, new = git("rev-parse", "--short", "HEAD")
+    if new == old:
+        say("gia' aggiornato (%s)" % new)
+        return False
+    files = [os.path.join(REPO, f) for f in ("bms.py", "bms_mqtt.py", "flags.py")]
+    r = subprocess.run([sys.executable, "-m", "py_compile"] + files,
+                       capture_output=True, text=True)
+    if r.returncode:
+        git("reset", "--hard", old)
+        say("errore nel codice nuovo, ripristinato " + old)
+        return False
+    say("aggiornato %s -> %s, riavvio" % (old, new))
+    return True
 
 
 def apply_heater(fd, on):
@@ -171,8 +227,6 @@ def publish_state(client, s):
     payload["alarm"] = ", ".join(n for n, t in s["active"] if t == "allarme")[:250] or "Nessuno"
     payload["chg_ut_prot"] = "ON" if "CHG_UN_TEMP_Protection" in names else "OFF"
     payload["chg_open_low"] = "ON" if "CHG_Open_TEMP_Too_Low" in names else "OFF"
-    # byte di stato grezzi 66-75 (flogbuff 0-9) per mappare i bit ancora sconosciuti (es. stato MOS)
-    payload["id06"] = ":".join(s["id06"][i:i + 2] for i in range(0, len(s["id06"]), 2))
     if pad is not None:
         payload["t_pad"] = pad
     client.publish(STATE, json.dumps(payload), retain=True)
@@ -210,6 +264,10 @@ def main():
                 kind, val = cmds.get_nowait()
             except queue.Empty:
                 kind = val = None
+            if kind == "update":
+                if do_update(client):
+                    stop.append(1)
+                continue
             if kind == "poll":
                 st["paused"] = not val
                 client.publish(POLLSTATE, "OFF" if st["paused"] else "ON", retain=True)
