@@ -20,6 +20,17 @@ PAD_MAX = int(B.get("pad_max_temp", "45"))         # spegni se il sensore vicino
 LIM = {"const_v": (float(B.get("const_v_min", "52.0")), float(B.get("const_v_max", "57.0"))),
        "const_i": (int(B.get("const_i_min", "200")), int(B.get("const_i_max", "8000"))),
        "alarm_ov": (float(B.get("alarm_ov_min", "54.0")), float(B.get("alarm_ov_max", "57.0")))}
+OC_MAX = float(B.get("alarm_oc_max", "150"))          # A, massimo per gli allarmi di corrente
+DELAY_MAX = int(B.get("alarm_delay_max", "10000"))    # ms, massimo ritardo allarmi di corrente
+# tabella allarmi (CMD 43/9B): chiave -> (indice, rate, etichetta, unita', device_class, step, icona, limiti)
+ALARMS = {"alarm_ov": (6, 100, "Allarme sovratensione pack (CVL)", "V", "voltage", 0.1, "mdi:battery-alert", LIM["alarm_ov"])}
+for _k, _i, _n, _t in (("chg", 12, "carica", "PROT_CHG"), ("disc", 15, "scarica", "PROT_DISC")):
+    ALARMS["alarm_%s_oc_start" % _k] = (_i, 100, "Allarme corrente %s avvio" % _n, "A", "current", 1, "mdi:current-ac", (5, OC_MAX))
+    ALARMS["alarm_%s_oc_delay" % _k] = (_i + 1, 1, "Allarme corrente %s ritardo" % _n, "ms", "duration", 50, "mdi:timer-outline", (50, DELAY_MAX))
+    ALARMS["alarm_%s_oc_stop" % _k] = (_i + 2, 100, "Allarme corrente %s stop" % _n, "A", "current", 1, "mdi:current-ac", (1, OC_MAX))
+for _k, _v in ALARMS.items():
+    LIM[_k] = _v[7]
+OC_PROT = {"chg": 0x0E, "disc": 0x12}   # ID lettura CHG_OC1_Start / DISC_OC1_Start della protezione (A x 100)
 # l'allarme PACK_OV_Start (base del CVL) e' esposto su tutte le batterie per tenere i valori uguali;
 # con cvl_master = 0 nel .ini si puo' nascondere
 MASTER = B.get("cvl_master", "1").strip().lower() in ("1", "true", "yes")
@@ -32,7 +43,7 @@ POLLCMD, POLLSTATE = BASE + "/polling/set", BASE + "/polling"
 UPDCMD, UPDSTATE = BASE + "/update/set", BASE + "/update"
 IPSTATE = BASE + "/ip"
 PARSTATE = BASE + "/params"
-PARCMD = {k: BASE + "/%s/set" % k for k in list(bms.PARAMS) + ["alarm_ov"]}
+PARCMD = {k: BASE + "/%s/set" % k for k in list(bms.PARAMS) + list(ALARMS)}
 REPO = os.path.dirname(os.path.abspath(__file__))
 FR = bms.FRAMES[ADR]
 POLL = bytes.fromhex(FR["poll"])
@@ -85,8 +96,8 @@ def discovery(client):
                    json.dumps(upd), retain=True)
     for key, label, unit, dclass, step, icon in (
             ("const_v", "Tensione costante (100%)", "V", "voltage", 0.1, "mdi:battery-charging-100"),
-            ("const_i", "Corrente costante (100%)", "mA", "current", 50, "mdi:current-dc"),
-            ("alarm_ov", "Allarme sovratensione pack (CVL)", "V", "voltage", 0.1, "mdi:battery-alert")):
+            ("const_i", "Corrente costante (100%)", "mA", "current", 50, "mdi:current-dc")) + tuple(
+            (k, v[2], v[3], v[4], v[5], v[6]) for k, v in ALARMS.items()):
         if key == "alarm_ov" and not MASTER:
             client.publish("homeassistant/number/tianpower_%s/%s/config" % (SLUG, key), "", retain=True)
             continue
@@ -265,11 +276,11 @@ def read_params(fd, client):
         if raw is None:
             return False
         out[key] = round(raw / rate, 2) if rate > 1 else raw
-    if MASTER:
-        al = bms.read_alarms(fd, ADR)
-        if al is None:
-            return False
-        out["alarm_ov"] = round(al[bms.ALARM_PACK_OV_START] / 100, 2)
+    al = bms.read_alarms(fd, ADR)
+    if al is None:
+        return False
+    for key, (idx, rate, *_r) in ALARMS.items():
+        out[key] = round(al[idx] / rate, 2) if rate > 1 else al[idx]
     st["params"] = out
     client.publish(PARSTATE, json.dumps(out), retain=True)
     return True
@@ -285,18 +296,35 @@ def write_param(fd, client, key, value):
         print("%s=%s rifiutato: fuori dai limiti %s..%s" % (key, value, lo, hi), flush=True)
         read_params(fd, client)      # riporta HA al valore reale
         return
-    if key == "alarm_ov":
-        raw = int(round(value * 100))
-        ov = bms.read_param(fd, ADR, bms.PACK_OV_START)   # protezione (non l'allarme)
-        if ov is None or raw > ov - 50:
-            print("alarm_ov rifiutato: PACK_OV_Start protezione=%s" % ov, flush=True)
+    if key in ALARMS:
+        idx, rate = ALARMS[key][0], ALARMS[key][1]
+        raw = int(round(value * rate))
+        al = bms.read_alarms(fd, ADR)
+        why = None
+        if al is None:
+            why = "tabella allarmi non leggibile"
+        elif key == "alarm_ov":
+            ov = bms.read_param(fd, ADR, bms.PACK_OV_START)   # protezione (non l'allarme)
+            if ov is None or raw > ov - 50:
+                why = "PACK_OV_Start protezione=%s" % ov
+        elif key.endswith("_oc_start"):
+            kind = key.split("_")[1]
+            prot = bms.read_param(fd, ADR, OC_PROT[kind])      # allarme sempre sotto la protezione
+            if prot is None or raw > prot:
+                why = "soglia protezione=%s" % prot
+            elif raw < al[idx + 2]:
+                why = "sotto lo stop (%s)" % al[idx + 2]
+        elif key.endswith("_oc_stop") and raw > al[idx - 2]:
+            why = "sopra l'avvio (%s)" % al[idx - 2]
+        if why:
+            print("%s rifiutato: %s" % (key, why), flush=True)
             read_params(fd, client)
             return
-        ack = bms.write_alarm(fd, ADR, bms.ALARM_PACK_OV_START, raw)
+        ack = bms.write_alarm(fd, ADR, idx, raw)
         time.sleep(0.3)
-        back = (bms.read_alarms(fd, ADR) or {}).get(bms.ALARM_PACK_OV_START)
-        print("scrittura alarm_ov=%s (raw %d) ack=%s rilettura=%s"
-              % (value, raw, ack.hex() if ack else None, back), flush=True)
+        back = (bms.read_alarms(fd, ADR) or {}).get(idx)
+        print("scrittura %s=%s (raw %d) ack=%s rilettura=%s"
+              % (key, value, raw, ack.hex() if ack else None, back), flush=True)
         read_params(fd, client)
         return
     rid, wid, rate, _, _ = bms.PARAMS[key]

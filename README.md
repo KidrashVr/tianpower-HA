@@ -60,3 +60,7 @@ ha ID diversi e non supportati). Limiti configurabili nel `.ini`.
 L'allarme PACK_OV_Start (tabella allarmi, CMD `43`, indice 6) e' gestito come terza entita' `number`
 ("Allarme sovratensione pack (CVL)"). Scrittura: `7E ADR 9B 04 06 02 hi lo CHK 0D` (V x 100), lettura dalla tabella
 allarmi (43 voci `[indice][02][hi][lo]`). Limiti nel `.ini` (`alarm_ov_min/max`).
+
+Gli allarmi di corrente (tabella allarmi, indici 12-17: CHG_OC e DISC_OC avvio/ritardo/stop) sono gestiti
+come sei entita' `number` per batteria. Avvio e stop in A (x 100), ritardo in ms. Controlli: avvio <= soglia di
+protezione OC1 e >= stop; stop <= avvio. Per cambiare avvio e stop insieme scrivere avvio, stop, avvio.

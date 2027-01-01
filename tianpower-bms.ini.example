@@ -40,3 +40,8 @@ alarm_ov_max = 57.0
 # L'allarme sovratensione pack e' esposto su tutte le batterie (default 1); 0 lo nasconde.
 # Il CVL verso il Cerbo lo manda solo la batteria ADR 0, ma conviene tenere i valori uguali.
 # cvl_master = 1
+
+# Allarmi di corrente (tabella allarmi, indici 12-17): massimo avvio/stop in A e massimo ritardo in ms.
+# L'avvio resta comunque <= CHG_OC1_Start / DISC_OC1_Start della protezione e >= lo stop.
+alarm_oc_max = 150
+alarm_delay_max = 10000
