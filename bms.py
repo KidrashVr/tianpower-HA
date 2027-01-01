@@ -68,6 +68,27 @@ def txrx(fd, cmd, timeout):
     return read_frame(fd, timeout)
 
 
+# Parametri di protezione leggibili/scrivibili (ID dalla tabella dell'exe, verificati su Barbotta).
+# chiave: (ID lettura, ID scrittura, moltiplicatore, minimo assoluto, massimo assoluto)
+PARAMS = {"const_v": (0x35, 0x91, 100, 10.0, 200.0),      # Const_Pack_V, V
+          "const_i": (0x2D, 0x8B, 1, 0, 50000)}           # Const_Current, mA
+PACK_OV_START = 0x2A                                      # PACK_OV_Start, V*100
+
+
+def read_param(fd, adr, rid):
+    """Lettura parametro: 7E ADR RID 00 CHK 0D -> risposta con 4 byte di dato. Ritorna il valore grezzo o None."""
+    for _ in range(2):
+        f = txrx(fd, bytes.fromhex(build(adr, rid)), 1.0)
+        if f and len(f) == 10 and f[2] == rid and f[3] == 4:
+            return int.from_bytes(f[4:8], "big")
+    return None
+
+
+def write_param(fd, adr, wid, raw):
+    """Scrittura parametro: 7E ADR WID 02 hi lo CHK 0D (raw 16 bit). Ritorna la risposta grezza."""
+    return txrx(fd, bytes.fromhex(build(adr, wid, raw.to_bytes(2, "big"))), 1.0)
+
+
 def status(fd, poll):
     for _ in range(2):
         f = txrx(fd, poll, 1.5)

@@ -16,12 +16,18 @@ MAX_MIN = int(B.get("heater_max_minutes", "120"))  # durata massima
 MOS_MAX = int(B.get("mos_max_temp", "60"))         # spegni subito se il MOSFET >= soglia
 PAD = int(B.get("pad_sensor", "0"))                # 1-4 = sensore cella vicino ai pad, 0 = nessuno
 PAD_MAX = int(B.get("pad_max_temp", "45"))         # spegni se il sensore vicino ai pad >= soglia
+# limiti di sicurezza per i parametri di carica completa (oltre ai limiti del BMS)
+LIM = {"const_v": (float(B.get("const_v_min", "52.0")), float(B.get("const_v_max", "57.0"))),
+       "const_i": (int(B.get("const_i_min", "200")), int(B.get("const_i_max", "8000")))}
+PARAM_EVERY = int(B.get("param_interval", "300"))   # secondi tra una lettura dei parametri e l'altra
 SLUG = re.sub(r"[^a-z0-9]+", "_", NAME.lower()).strip("_")
 BASE = "tianpower/" + SLUG
 AVAIL, SVC, STATE = BASE + "/availability", BASE + "/service", BASE + "/state"
 CMD = BASE + "/heater/set"
 POLLCMD, POLLSTATE = BASE + "/polling/set", BASE + "/polling"
 UPDCMD, UPDSTATE = BASE + "/update/set", BASE + "/update"
+PARSTATE = BASE + "/params"
+PARCMD = {k: BASE + "/%s/set" % k for k in bms.PARAMS}
 REPO = os.path.dirname(os.path.abspath(__file__))
 FR = bms.FRAMES[ADR]
 POLL = bytes.fromhex(FR["poll"])
@@ -30,7 +36,7 @@ DEVICE = {"identifiers": ["tianpower_" + SLUG], "name": NAME,
 
 cmds = queue.Queue()
 avail = {"v": None}      # ultimo stato BMS pubblicato (None = da ripubblicare)
-st = {"paused": False, "last": None}   # paused: seriale rilasciata; last: ultimo stato letto
+st = {"paused": False, "last": None, "params": None}   # paused: seriale rilasciata; last: ultimo stato letto
 upd = {"msg": None}     # ultimo esito aggiornamento
 heat = {"t0": None}      # istante in cui i riscaldatori sono stati visti accesi
 stop = []
@@ -72,6 +78,16 @@ def discovery(client):
            "icon": "mdi:source-branch", "entity_category": "diagnostic"}
     client.publish("homeassistant/sensor/tianpower_%s/version/config" % SLUG,
                    json.dumps(upd), retain=True)
+    for key, label, unit, dclass, step, icon in (
+            ("const_v", "Tensione costante (100%)", "V", "voltage", 0.1, "mdi:battery-charging-100"),
+            ("const_i", "Corrente costante (100%)", "mA", "current", 50, "mdi:current-dc")):
+        n = dict(common, name=label, unique_id="tianpower_%s_%s" % (SLUG, key),
+                 command_topic=PARCMD[key], state_topic=PARSTATE,
+                 value_template="{{ value_json.%s }}" % key, min=LIM[key][0], max=LIM[key][1],
+                 step=step, mode="box", unit_of_measurement=unit, device_class=dclass, icon=icon,
+                 entity_category="config")
+        client.publish("homeassistant/number/tianpower_%s/%s/config" % (SLUG, key),
+                       json.dumps(n), retain=True)
     sensors = [("pack_v", "Tensione pack", "V", "voltage"),
                ("cell_min_mv", "Cella min", "mV", "voltage"),
                ("cell_max_mv", "Cella max", "mV", "voltage"),
@@ -112,7 +128,7 @@ def on_connect(client, userdata, flags, rc, properties=None):
         print("connessione MQTT fallita:", rc, flush=True)
         return
     discovery(client)
-    client.subscribe([(CMD, 0), (POLLCMD, 0), (UPDCMD, 0)])
+    client.subscribe([(CMD, 0), (POLLCMD, 0), (UPDCMD, 0)] + [(t, 0) for t in PARCMD.values()])
     client.publish(SVC, "online", retain=True)
     client.publish(POLLSTATE, "OFF" if st["paused"] else "ON", retain=True)
     if not upd["msg"]:
@@ -126,6 +142,13 @@ def on_message(client, userdata, msg):
         if p == "PRESS":
             cmds.put(("update", True))
         return
+    for key, topic in PARCMD.items():
+        if msg.topic == topic:
+            try:
+                cmds.put(("param", (key, float(p))))
+            except ValueError:
+                pass
+            return
     if p not in ("ON", "OFF"):
         return
     if msg.topic == CMD:
@@ -208,6 +231,42 @@ def safety(fd, s):
     return s
 
 
+def read_params(fd, client):
+    """Legge Const_Pack_V e Const_Current dal BMS e li pubblica. Ritorna True se riuscito."""
+    out = {}
+    for key, (rid, _, rate, _, _) in bms.PARAMS.items():
+        raw = bms.read_param(fd, ADR, rid)
+        if raw is None:
+            return False
+        out[key] = round(raw / rate, 2) if rate > 1 else raw
+    st["params"] = out
+    client.publish(PARSTATE, json.dumps(out), retain=True)
+    return True
+
+
+def write_param(fd, client, key, value):
+    """Scrive un parametro con controlli di limite e rilettura di verifica."""
+    rid, wid, rate, _, _ = bms.PARAMS[key]
+    lo, hi = LIM[key]
+    if not lo <= value <= hi:
+        print("%s=%s rifiutato: fuori dai limiti %s..%s" % (key, value, lo, hi), flush=True)
+        read_params(fd, client)      # riporta HA al valore reale
+        return
+    raw = int(round(value * rate))
+    if key == "const_v":             # deve restare sotto la protezione di sovratensione pack
+        ov = bms.read_param(fd, ADR, bms.PACK_OV_START)
+        if ov is None or raw > ov - 100:
+            print("const_v rifiutato: PACK_OV_Start=%s" % ov, flush=True)
+            read_params(fd, client)
+            return
+    ack = bms.write_param(fd, ADR, wid, raw)
+    time.sleep(0.3)
+    back = bms.read_param(fd, ADR, rid)
+    print("scrittura %s=%s (raw %d) ack=%s rilettura=%s"
+          % (key, value, raw, ack.hex() if ack else None, back), flush=True)
+    read_params(fd, client)
+
+
 def set_avail(client, value):
     if avail["v"] != value:
         client.publish(AVAIL, value, retain=True)
@@ -257,7 +316,7 @@ def main():
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *a: stop.append(1))
 
-    fd, fails, nxt = None, 0, 0.0
+    fd, fails, nxt, nxt_par = None, 0, 0.0, 0.0
     while not stop:
         try:
             try:
@@ -284,6 +343,10 @@ def main():
                 continue
             if fd is None:
                 fd = bms.open_port(DEV)
+            if kind == "param":
+                write_param(fd, client, *val)
+                nxt_par = time.time() + PARAM_EVERY
+                continue
             if kind == "heater":
                 cur = bms.status(fd, POLL) or st["last"]   # temperature fresche
                 if val and cur and min(split_temps(cur)[0]) >= OFF_T:
@@ -292,6 +355,10 @@ def main():
                     s = cur
                 else:
                     s = apply_heater(fd, val)
+            elif time.time() >= nxt_par:
+                read_params(fd, client)
+                nxt_par = time.time() + PARAM_EVERY
+                continue
             elif time.time() >= nxt:
                 s = bms.status(fd, POLL)
             else:

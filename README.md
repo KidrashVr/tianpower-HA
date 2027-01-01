@@ -48,3 +48,11 @@ Spegne se: cella piu' fredda (escluso il sensore vicino ai pad) >= `heater_off_t
 | Oscar | 2 | 0 |
 
 Usare per `device` un percorso stabile in `/dev/serial/by-id/` (o by-path).
+
+## Parametri della carica completa (Const_Pack_V / Const_Current)
+
+Il servizio espone due entita' `number` per batteria ("Tensione costante (100%)" in V e
+"Corrente costante (100%)" in mA). Frame: lettura `7E ADR ID 00 CHK 0D` (ID 0x35 e 0x2D, risposta a 4 byte),
+scrittura `7E ADR WR 02 hi lo CHK 0D` (WR 0x91 e 0x8B, valore V x 100 / mA). Dopo ogni scrittura il valore
+viene riletto dal BMS. Gli ID arrivano dalla tabella dell'exe (non dal `protect.xml`, che per questo firmware
+ha ID diversi e non supportati). Limiti configurabili nel `.ini`.
