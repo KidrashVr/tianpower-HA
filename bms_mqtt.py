@@ -20,8 +20,9 @@ PAD_MAX = int(B.get("pad_max_temp", "45"))         # spegni se il sensore vicino
 LIM = {"const_v": (float(B.get("const_v_min", "52.0")), float(B.get("const_v_max", "57.0"))),
        "const_i": (int(B.get("const_i_min", "200")), int(B.get("const_i_max", "8000"))),
        "alarm_ov": (float(B.get("alarm_ov_min", "54.0")), float(B.get("alarm_ov_max", "57.0")))}
-# solo la batteria master (ADR 0) manda il CVL al Cerbo/Victron: l'allarme PACK_OV_Start conta solo li'
-MASTER = B.get("cvl_master", "1" if ADR == 0 else "0").strip().lower() in ("1", "true", "yes")
+# l'allarme PACK_OV_Start (base del CVL) e' esposto su tutte le batterie per tenere i valori uguali;
+# con cvl_master = 0 nel .ini si puo' nascondere
+MASTER = B.get("cvl_master", "1").strip().lower() in ("1", "true", "yes")
 PARAM_EVERY = int(B.get("param_interval", "300"))   # secondi tra una lettura dei parametri e l'altra
 SLUG = re.sub(r"[^a-z0-9]+", "_", NAME.lower()).strip("_")
 BASE = "tianpower/" + SLUG
