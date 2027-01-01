@@ -36,3 +36,7 @@ param_interval = 300
 # Deve comunque restare 0,5 V sotto PACK_OV_Start della protezione.
 alarm_ov_min = 54.0
 alarm_ov_max = 57.0
+
+# Solo la batteria che manda il CVL al Cerbo (ADR 0) espone l'allarme sovratensione pack.
+# Default: 1 se adr = 0, altrimenti 0.
+# cvl_master = 1

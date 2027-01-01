@@ -20,6 +20,8 @@ PAD_MAX = int(B.get("pad_max_temp", "45"))         # spegni se il sensore vicino
 LIM = {"const_v": (float(B.get("const_v_min", "52.0")), float(B.get("const_v_max", "57.0"))),
        "const_i": (int(B.get("const_i_min", "200")), int(B.get("const_i_max", "8000"))),
        "alarm_ov": (float(B.get("alarm_ov_min", "54.0")), float(B.get("alarm_ov_max", "57.0")))}
+# solo la batteria master (ADR 0) manda il CVL al Cerbo/Victron: l'allarme PACK_OV_Start conta solo li'
+MASTER = B.get("cvl_master", "1" if ADR == 0 else "0").strip().lower() in ("1", "true", "yes")
 PARAM_EVERY = int(B.get("param_interval", "300"))   # secondi tra una lettura dei parametri e l'altra
 SLUG = re.sub(r"[^a-z0-9]+", "_", NAME.lower()).strip("_")
 BASE = "tianpower/" + SLUG
@@ -84,6 +86,9 @@ def discovery(client):
             ("const_v", "Tensione costante (100%)", "V", "voltage", 0.1, "mdi:battery-charging-100"),
             ("const_i", "Corrente costante (100%)", "mA", "current", 50, "mdi:current-dc"),
             ("alarm_ov", "Allarme sovratensione pack (CVL)", "V", "voltage", 0.1, "mdi:battery-alert")):
+        if key == "alarm_ov" and not MASTER:
+            client.publish("homeassistant/number/tianpower_%s/%s/config" % (SLUG, key), "", retain=True)
+            continue
         n = dict(common, name=label, unique_id="tianpower_%s_%s" % (SLUG, key),
                  command_topic=PARCMD[key], state_topic=PARSTATE,
                  value_template="{{ value_json.%s }}" % key, min=LIM[key][0], max=LIM[key][1],
@@ -259,10 +264,11 @@ def read_params(fd, client):
         if raw is None:
             return False
         out[key] = round(raw / rate, 2) if rate > 1 else raw
-    al = bms.read_alarms(fd, ADR)
-    if al is None:
-        return False
-    out["alarm_ov"] = round(al[bms.ALARM_PACK_OV_START] / 100, 2)
+    if MASTER:
+        al = bms.read_alarms(fd, ADR)
+        if al is None:
+            return False
+        out["alarm_ov"] = round(al[bms.ALARM_PACK_OV_START] / 100, 2)
     st["params"] = out
     client.publish(PARSTATE, json.dumps(out), retain=True)
     return True
@@ -271,6 +277,9 @@ def read_params(fd, client):
 def write_param(fd, client, key, value):
     """Scrive un parametro con controlli di limite e rilettura di verifica."""
     lo, hi = LIM[key]
+    if key == "alarm_ov" and not MASTER:
+        print("alarm_ov ignorato: batteria non master (cvl_master)", flush=True)
+        return
     if not lo <= value <= hi:
         print("%s=%s rifiutato: fuori dai limiti %s..%s" % (key, value, lo, hi), flush=True)
         read_params(fd, client)      # riporta HA al valore reale
